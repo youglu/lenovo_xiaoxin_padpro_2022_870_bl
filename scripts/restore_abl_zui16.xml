@@ -1,0 +1,6 @@
+<?xml version="1.0" ?>
+<data>
+  <program SECTOR_SIZE_IN_BYTES="4096" file_sector_offset="0" filename="abl_zui16.elf" label="abl_a" num_partition_sectors="37" physical_partition_number="4" start_sector="113798" sparse="false"/>
+  <program SECTOR_SIZE_IN_BYTES="4096" file_sector_offset="0" filename="abl_zui16.elf" label="abl_b" num_partition_sectors="37" physical_partition_number="4" start_sector="284666" sparse="false"/>
+  <power value="reset"/>
+</data>
