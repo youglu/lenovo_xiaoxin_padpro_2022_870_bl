@@ -1,0 +1,6 @@
+id=keep_features
+name=Keep Features (No Keyguard + WiFi ADB)
+version=v2.0
+versionCode=11
+author=local
+description=开机自动恢复：禁用锁屏、保持无线 ADB(5555)、外接触摸唤醒（USB wakeup + 节点失效快速恢复 + 看门狗 + USB 触摸自愈）、固定横屏（内置屏+外接屏）
