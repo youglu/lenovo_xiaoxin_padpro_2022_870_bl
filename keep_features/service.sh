@@ -39,6 +39,9 @@ fi
         if ! pgrep -f "display_sync.sh" >/dev/null 2>&1; then
             nohup sh "$MODDIR/display_sync.sh" >/dev/null 2>&1 &
         fi
+        if ! pgrep -f "touch_forward.sh" >/dev/null 2>&1; then
+            nohup sh "$MODDIR/touch_forward.sh" >/dev/null 2>&1 &
+        fi
         sleep 60
     done
 ) &
@@ -72,3 +75,8 @@ fi
         fi
     done
 ) &
+
+# 8. PC 模式外接触摸转发守护（仅 PC 模式运行，见 touch_forward.sh）
+if ! pgrep -f "touch_forward.sh" >/dev/null 2>&1; then
+    nohup sh "$MODDIR/touch_forward.sh" >/dev/null 2>&1 &
+fi
