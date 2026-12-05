@@ -132,8 +132,11 @@ display. The device will be inoperable until the display size becomes available.
 电脑模式的 PC 虚拟显示初始为 **2880x1440（2:1）**，HDMI 为 **2560x1600（16:10）**，
 镜像时上下留黑边、画面不满屏，且注入坐标需做 letterbox 换算，导致触摸偏差。
 
-处理：转发服务启动时定位 PC 桌面显示（`dumpsys window displays` 中
-`mCurrentFocus=*WorkLauncher` 所在 display），执行：
+处理：转发服务启动时定位 PC 桌面显示，依次尝试：
+`dumpsys window windows` 中 `com.zui.desktoplauncher`/WorkLauncher 窗口的
+`mDisplayId`（桌面不在前台也能定位）→ `dumpsys input` 中
+`uniqueId=local:10000` 视口的 displayId → `dumpsys window displays` 中
+`mCurrentFocus=*WorkLauncher` 所在 display（兼容兜底）。随后执行：
 
 ```sh
 wm size <HDMI宽>x<HDMI高> -d <PC显示id>
@@ -150,6 +153,9 @@ wm size <HDMI宽>x<HDMI高> -d <PC显示id>
 - 退出 PC 模式：转发服务自行 `System.exit(0)` → grabber 收到 SIGKILL → fd 关闭 →
   grab 释放 → 原生触摸立即恢复；看门狗转入等待。
 - 触摸节点被拔出/重枚举：读取 EOF → 服务退出 → 看门狗 1 秒后重启并重新扫描节点。
+- 显示 id 周期校验：每 10 秒复检 HDMI 显示 id/分辨率与 PC 桌面显示 id、
+  `wm size` 尺寸；HDMI 线重新握手或虚拟显示重建会分配新 `displayId`，此时主动
+  退出并由看门狗重启，避免继续向旧 displayId 注入导致“用几小时后突然失效”。
 - 唤醒：PC 模式下 `wake_on_touch.sh` 的 `getevent` 因设备被 grab 收不到事件，
   由转发服务接管——轮询 `dumpsys power`，熄屏时首次触摸注入 `KEYCODE_WAKEUP`
   并 `wm dismiss-keyguard`（该次手势被吞掉）。

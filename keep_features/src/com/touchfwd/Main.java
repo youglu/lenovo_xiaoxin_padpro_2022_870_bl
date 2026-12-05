@@ -138,6 +138,16 @@ public final class Main {
     private static boolean sSizeEnsured = false;
 
     /**
+     * 已确认的 PC 桌面（WorkLauncher）显示 id。
+     * 与 sDisplayId 一样，PC 桌面显示可能在退出/重进电脑模式、或系统重建虚拟
+     * 显示后换成新的 id；周期性校验发现变化时退出进程重启，避免向旧 id 注入。
+     */
+    private static volatile int sPcDisplayId = -1;
+
+    /** 上次周期性校验显示状态（HDMI id / PC id / 尺寸）的时间，ms（uptimeMillis）。 */
+    private static long sLastDisplayCheck = 0;
+
+    /**
      * 入口。
      *
      * @param args 可选参数：{@code selftest} 打印诊断信息（设备节点、注入能力、
@@ -229,6 +239,41 @@ public final class Main {
                     continue;
                 }
                 sSizeEnsured = true;
+            }
+
+            // 3.5) 周期性校验显示状态（10 秒一次）。
+            //      HDMI 线重新握手、显示器休眠唤醒、PC 桌面重建都可能分配新的
+            //      displayId。若继续向旧 id 注入，事件会落到已经不存在的显示上，
+            //      表现为“转发用了几个小时突然失效”。检测到变化就退出进程，
+            //      由看门狗用新的 displayId 重启（grab 会随之重新建立）。
+            long tnow = SystemClock.uptimeMillis();
+            if (tnow - sLastDisplayCheck > 10000) {
+                sLastDisplayCheck = tnow;
+
+                // (a) HDMI 目标显示是否变化（id 或分辨率）。
+                int[] nd = resolveHdmiDisplay();
+                if (nd != null && (nd[0] != sDisplayId || nd[1] != sPanelW || nd[2] != sPanelH)) {
+                    log("HDMI display changed " + sDisplayId + "->" + nd[0] + " "
+                            + nd[1] + "x" + nd[2] + ", exit for restart");
+                    System.exit(4);
+                }
+
+                // (b) PC 桌面显示是否变化（重建后会得到新 id）。
+                int pc = findPcDisplayId();
+                if (pc >= 0 && pc != sPcDisplayId) {
+                    log("PC display changed " + sPcDisplayId + "->" + pc + ", exit for restart");
+                    System.exit(4);
+                }
+
+                // (c) 尺寸是否被系统重置/改动；是则下一轮重新执行 wm size。
+                if (pc >= 0 && pc == sPcDisplayId) {
+                    int[] sz = displaySize(pc);
+                    if (sz != null && (sz[0] != sPanelW || sz[1] != sPanelH)) {
+                        log("PC display size drifted " + sz[0] + "x" + sz[1]
+                                + ", re-apply " + sPanelW + "x" + sPanelH);
+                        sSizeEnsured = false;
+                    }
+                }
             }
 
             // 4) 读线程死亡（触摸节点被拔出/重枚举、grabber 异常退出等）：
@@ -972,6 +1017,8 @@ public final class Main {
             log("PC display id not found");
             return false;
         }
+        // 记录本次确认的 PC 显示 id，供 runService 周期性校验比对。
+        sPcDisplayId = pc;
         int[] cur = displaySize(pc);
         if (cur != null && cur[0] == hdmiW && cur[1] == hdmiH) {
             log("PC display size ok " + hdmiW + "x" + hdmiH + " (id " + pc + ")");
@@ -989,13 +1036,58 @@ public final class Main {
     /**
      * 找到 PC 桌面所在逻辑显示 id。
      * <p>
-     * {@code dumpsys window displays} 按 display 分块输出，块首为
-     * "Display: mDisplayId=N"，块内包含 "mCurrentFocus=Window{... WorkLauncher}"。
-     * 顺序扫描：记录当前块 id，遇到 WorkLauncher 的焦点行即返回该 id。
-     * 普通模式下没有 WorkLauncher，返回 -1。
+     * 依次尝试三种策略，前一种失败才用下一种：
+     * <ol>
+     *   <li><b>按窗口查找（最可靠）</b>：解析 {@code dumpsys window windows}，
+     *       定位包名为 {@code com.zui.desktoplauncher} 的 WorkLauncher 窗口块，
+     *       取该窗口的 {@code mDisplayId}。即使桌面不在前台（用户在 PC 桌面里
+     *       运行了浏览器、串流 App 等），WorkLauncher 窗口仍然存在于窗口列表中，
+     *       所以不会因为焦点变化而失效——这正是旧实现“用几个小时突然失效”的原因；</li>
+     *   <li><b>按虚拟显示 uniqueId</b>：PC 模式创建的虚拟显示 uniqueId 固定为
+     *       {@code local:10000}，从 {@code dumpsys input} 的 Viewport 行取 displayId；</li>
+     *   <li><b>按焦点（兼容旧逻辑）</b>：{@code dumpsys window displays} 中
+     *       {@code mCurrentFocus} 包含 WorkLauncher 的 display 块。</li>
+     * </ol>
+     * 普通模式下没有这些特征，返回 -1。
      */
     private static int findPcDisplayId() {
-        String out = exec("dumpsys window displays");
+        // 策略 1：扫描窗口列表，找桌面启动器窗口所在的 display。
+        // 窗口块格式示例：
+        //   Window #10 Window{a3ddce u0 com.zui.desktoplauncher/...WorkLauncher}:
+        //     mDisplayId=6 rootTaskId=34 mSession=...
+        String out = exec("dumpsys window windows");
+        boolean inPcWindow = false;
+        for (String line : out.split("\n")) {
+            String s = line.trim();
+            if (s.startsWith("Window #")) {
+                // 进入新的窗口块：判断这个窗口是否属于 PC 桌面启动器。
+                inPcWindow = s.contains("com.zui.desktoplauncher") || s.contains("WorkLauncher");
+                continue;
+            }
+            if (inPcWindow && s.startsWith("mDisplayId=")) {
+                Matcher m = Pattern.compile("mDisplayId=(\\d+)").matcher(s);
+                if (m.find()) {
+                    return Integer.parseInt(m.group(1));
+                }
+                // 该块没有 mDisplayId（异常输出），继续找下一个窗口块。
+                inPcWindow = false;
+            }
+        }
+
+        // 策略 2：PC 模式虚拟显示的 uniqueId 为 local:10000。
+        // Viewport INTERNAL: displayId=6, uniqueId=local:10000, ...
+        out = exec("dumpsys input");
+        for (String line : out.split("\n")) {
+            if (line.contains("uniqueId=local:10000")) {
+                Matcher m = Pattern.compile("displayId=(\\d+)").matcher(line);
+                if (m.find()) {
+                    return Integer.parseInt(m.group(1));
+                }
+            }
+        }
+
+        // 策略 3：旧逻辑，仅在桌面处于前台时有效。
+        out = exec("dumpsys window displays");
         int cur = -1;
         for (String line : out.split("\n")) {
             String s = line.trim();
